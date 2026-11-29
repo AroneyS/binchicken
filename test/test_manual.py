@@ -27,6 +27,10 @@ MFD_SAMPLES = {
     "SRR27973122": "ERR10755936",  # MFD01223
 }
 
+# Long reads are subsampled to this many bases, keeping the Microflora Danica test realistic
+# (real soil Nanopore reads) but far quicker than the full 6-24 Gbp files
+SUBSAMPLE_LONG_READ_BASES = 2_000_000_000
+
 # Two related M. tuberculosis isolates, each sequenced with both Illumina short reads and
 # Nanopore long reads. Downloaded fresh at test time: short reads via --sra, long reads via
 # --short-long-read-pairs (matched explicitly to the short-read sample name). Related enough
@@ -76,6 +80,44 @@ METAPACKAGE = os.path.join(path_to_data, "singlem_metapackage.smpkg")
 PRIOR_ASSEMBLY = os.path.join(path_to_data, "prior_assembly.tsv")
 PRIOR_COASSEMBLY = os.path.join(path_to_data, "prior_coassembly.tsv")
 
+# mqsub resources (threads, memory GB, walltime hours) for expensive tests that need more
+# than run_tests_at_cmr's default. These run the whole workflow inside that one job.
+MQSUB_RESOURCES = {
+    "test_single_long_reads_real": (32, 128, 48),
+    "test_coassemble_long_reads_real": (8, 32, 8),
+    "test_coassemble_long_reads_only_real": (8, 32, 8),
+}
+
+def subsample_fastq_gz(source, dest, max_bases):
+    """Write the first reads of gzipped FASTQ source to dest until max_bases is reached.
+    Skips if dest exists: it is only moved into place once complete. A symlink at dest (e.g. to
+    the full file, from before subsampling) is replaced."""
+    if os.path.islink(dest):
+        os.remove(dest)
+    if os.path.exists(dest):
+        return
+    tmp = dest + ".tmp"
+    with open(tmp, "wb") as out:
+        reader = subprocess.Popen(["pigz", "-dc", source], stdout=subprocess.PIPE)
+        writer = subprocess.Popen(["pigz", "-c"], stdin=subprocess.PIPE, stdout=out)
+        bases = 0
+        while bases < max_bases:
+            record = [reader.stdout.readline() for _ in range(4)]
+            if not record[0]:
+                break
+            writer.stdin.write(b"".join(record))
+            bases += len(record[1].rstrip())
+        writer.stdin.close()
+        # Stop reading the rest of the (large) file
+        reader.kill()
+        reader.wait()
+        if writer.wait() != 0:
+            raise RuntimeError(f"pigz failed writing {tmp}")
+    if bases == 0:
+        os.remove(tmp)
+        raise ValueError(f"No reads found in {source}")
+    os.replace(tmp, dest)
+
 @pytest.mark.qsub
 class TestsQsub(unittest.TestCase):
     def setup_output_dir(self, output_dir, allow_resume=True):
@@ -109,6 +151,10 @@ class TestsQsub(unittest.TestCase):
             f"--aviary-checkm2-db {CHECKM2_DB} "
             f"--aviary-metabuli-db {METABULI_DB} "
             f"--aviary-extra-binners taxvamb "
+            f"--aviary-assemble-cores 8 "
+            f"--aviary-assemble-memory 32 "
+            f"--aviary-recover-cores 16 "
+            f"--aviary-recover-memory 64 "
             f"--genomes {GENOMES} "
             f"--coassemble-unbinned {os.path.join(MOCK_COASSEMBLE, 'coassemble', 'appraise', 'unbinned_sra.otu_table.tsv')} "
             f"--coassemble-binned {os.path.join(MOCK_COASSEMBLE, 'coassemble', 'appraise', 'binned_sra.otu_table.tsv')} "
@@ -161,6 +207,10 @@ class TestsQsub(unittest.TestCase):
             f"--prior-assemblies {PRIOR_COASSEMBLY} "
             f"--output {output_dir} "
             f"--aviary-snakemake-profile aqua-immediate-submit "
+            f"--aviary-assemble-cores 8 "
+            f"--aviary-assemble-memory 32 "
+            f"--aviary-recover-cores 8 "
+            f"--aviary-recover-memory 32 "
             f"--local-cores 12 "
             f"--cluster-submission --immediate-submit "
         )
@@ -192,6 +242,7 @@ class TestsQsub(unittest.TestCase):
         for jobid in jobids:
             subprocess.run(f"qdel {jobid}", shell=True)
 
+    @pytest.mark.large
     def test_update_aviary_run_real_large_assembly(self):
         output_dir = os.path.join("example", "test_update_aviary_run_real_large_assembly")
         self.setup_output_dir(output_dir)
@@ -240,11 +291,28 @@ class TestsQsub(unittest.TestCase):
 
         self.assertTrue(os.path.exists(os.path.join(output_dir, "coassemble", "coassemble", "coassembly_0", "recover", "bins", "checkm_minimal.tsv")))
 
+@pytest.mark.expensive
+class Tests(unittest.TestCase):
+    def setup_output_dir(self, output_dir, allow_resume=True):
+        # With --resume, keep any existing output so snakemake picks up where it left off
+        # (it is run with --rerun-triggers mtime --rerun-incomplete --nolock).
+        # Tests that assert on which rules snakemake ran must pass allow_resume=False:
+        # resuming means snakemake reports "Nothing to be done", so no rule names reach
+        # stderr and those assertions cannot pass.
+        if not (allow_resume and getattr(pytest, "resume_tests", False)):
+            try:
+                shutil.rmtree(output_dir)
+            except FileNotFoundError:
+                pass
+        os.makedirs(output_dir, exist_ok=True)
+
     def test_single_long_reads_real(self):
         """Hybrid assembly/recovery test combining real Illumina short reads (downloaded from SRA) with
         real Nanopore long reads (Microflora Danica project, on disk) for the same physical samples.
         Uses single-sample assembly so each sample is guaranteed its own coassembly, independent of
         whether these environmentally-diverse samples happen to co-cluster.
+        The long reads are subsampled to their first SUBSAMPLE_LONG_READ_BASES bases, and the
+        whole run (including Aviary) runs inside this test's mqsub job (see MQSUB_RESOURCES).
         """
         output_dir = os.path.join("example", "test_single_long_reads_real")
         self.setup_output_dir(output_dir)
@@ -253,17 +321,14 @@ class TestsQsub(unittest.TestCase):
         os.makedirs(long_reads_dir, exist_ok=True)
         long_reads_paths = []
         for sra_accession, ena_accession in MFD_SAMPLES.items():
-            link_path = os.path.join(long_reads_dir, f"{sra_accession}.fastq.gz")
-            target = os.path.join(MFD_LONG_READS_DIR, f"{ena_accession}.fastq.gz")
-            # Under --resume the link may survive from a previous run. Keep it if correct, since
-            # recreating it would give it a newer mtime and make snakemake rerun downstream rules.
-            if os.path.lexists(link_path):
-                if os.readlink(link_path) == target:
-                    long_reads_paths.append(link_path)
-                    continue
-                os.remove(link_path)
-            os.symlink(target, link_path)
-            long_reads_paths.append(link_path)
+            subsample_path = os.path.join(long_reads_dir, f"{sra_accession}.fastq.gz")
+            # Kept under --resume (written atomically), so its mtime does not trigger reruns
+            subsample_fastq_gz(
+                os.path.join(MFD_LONG_READS_DIR, f"{ena_accession}.fastq.gz"),
+                subsample_path,
+                SUBSAMPLE_LONG_READ_BASES,
+            )
+            long_reads_paths.append(subsample_path)
 
         cmd = (
             f"binchicken single "
@@ -274,17 +339,17 @@ class TestsQsub(unittest.TestCase):
             f"--coassembly-samples {' '.join(MFD_SAMPLES.keys())} "
             f"--singlem-metapackage {SINGLEM_METAPACKAGE} "
             f"--run-aviary "
-            f"--aviary-request-gpu "
             f"--aviary-speed fast "
             f"--assembly-strategy megahit "
             f"--aviary-gtdbtk-db {GTDBTK_DB} "
             f"--aviary-checkm2-db {CHECKM2_DB} "
             f"--cores 32 "
+            f"--aviary-assemble-cores 32 "
+            f"--aviary-assemble-memory 120 "
+            f"--aviary-recover-cores 32 "
+            f"--aviary-recover-memory 120 "
             f"--output {output_dir} "
-            f"--snakemake-profile aqua "
-            f"--local-cores 12 "
             f"--retries 1 "
-            f"--cluster-submission "
         )
         subprocess.run(cmd, shell=True, check=True)
 
@@ -336,11 +401,12 @@ class TestsQsub(unittest.TestCase):
             f"--aviary-gtdbtk-db {GTDBTK_DB} "
             f"--aviary-checkm2-db {CHECKM2_DB} "
             f"--cores 8 "
+            f"--aviary-assemble-cores 8 "
+            f"--aviary-assemble-memory 30 "
+            f"--aviary-recover-cores 8 "
+            f"--aviary-recover-memory 30 "
             f"--output {output_dir} "
-            f"--snakemake-profile aqua "
-            f"--local-cores 4 "
             f"--retries 1 "
-            f"--cluster-submission "
         )
         subprocess.run(cmd, shell=True, check=True)
 
@@ -390,11 +456,12 @@ class TestsQsub(unittest.TestCase):
             f"--aviary-gtdbtk-db {GTDBTK_DB} "
             f"--aviary-checkm2-db {CHECKM2_DB} "
             f"--cores 8 "
+            f"--aviary-assemble-cores 8 "
+            f"--aviary-assemble-memory 30 "
+            f"--aviary-recover-cores 8 "
+            f"--aviary-recover-memory 30 "
             f"--output {output_dir} "
-            f"--snakemake-profile aqua "
-            f"--local-cores 4 "
             f"--retries 1 "
-            f"--cluster-submission "
         )
         subprocess.run(cmd, shell=True, check=True)
 
@@ -425,21 +492,6 @@ class TestsQsub(unittest.TestCase):
         for coassembly_dir in coassembly_dirs:
             self.assertTrue(os.path.exists(os.path.join(coassembly_dir, "assemble", "assembly", "final_contigs.fasta")))
             # No recover/bins assertion: this data is too small to produce bins (see docstring)
-
-@pytest.mark.expensive
-class Tests(unittest.TestCase):
-    def setup_output_dir(self, output_dir, allow_resume=True):
-        # With --resume, keep any existing output so snakemake picks up where it left off
-        # (it is run with --rerun-triggers mtime --rerun-incomplete --nolock).
-        # Tests that assert on which rules snakemake ran must pass allow_resume=False:
-        # resuming means snakemake reports "Nothing to be done", so no rule names reach
-        # stderr and those assertions cannot pass.
-        if not (allow_resume and getattr(pytest, "resume_tests", False)):
-            try:
-                shutil.rmtree(output_dir)
-            except FileNotFoundError:
-                pass
-        os.makedirs(output_dir, exist_ok=True)
 
     def test_coassemble_sra_download_real(self):
         output_dir = os.path.join("example", "test_coassemble_sra_download_real")
@@ -858,6 +910,56 @@ class TestsSetupOutputDir(unittest.TestCase):
         """Tests that assert on which rules snakemake ran opt out of resume, so their
         output must be discarded even when --resume is in effect."""
         self.assertEqual([False, False], self.kept_existing_output(resume=True, allow_resume=False))
+
+
+class TestsSubsampleFastq(unittest.TestCase):
+    def write_fastq_gz(self, path, seqs):
+        with gzip.open(path, "wt") as f:
+            for i, seq in enumerate(seqs):
+                f.write(f"@read{i}\n{seq}\n+\n{'I' * len(seq)}\n")
+
+    def read_names(self, path):
+        with gzip.open(path, "rt") as f:
+            return [line.strip() for i, line in enumerate(f) if i % 4 == 0]
+
+    def test_subsample_stops_after_max_bases(self):
+        with in_tempdir():
+            self.write_fastq_gz("in.fq.gz", ["A" * 10, "C" * 10, "G" * 10, "T" * 10])
+            subsample_fastq_gz("in.fq.gz", "out.fq.gz", 15)
+            # Read that crosses the limit is kept whole
+            self.assertEqual(["@read0", "@read1"], self.read_names("out.fq.gz"))
+            self.assertFalse(os.path.exists("out.fq.gz.tmp"))
+
+    def test_subsample_whole_file_when_small(self):
+        with in_tempdir():
+            self.write_fastq_gz("in.fq.gz", ["A" * 10, "C" * 10])
+            subsample_fastq_gz("in.fq.gz", "out.fq.gz", 1000)
+            self.assertEqual(["@read0", "@read1"], self.read_names("out.fq.gz"))
+
+    def test_subsample_keeps_existing_output(self):
+        with in_tempdir():
+            self.write_fastq_gz("in.fq.gz", ["A" * 10, "C" * 10])
+            self.write_fastq_gz("out.fq.gz", ["G" * 5])
+            subsample_fastq_gz("in.fq.gz", "out.fq.gz", 1000)
+            self.assertEqual(["@read0"], self.read_names("out.fq.gz"))
+            with gzip.open("out.fq.gz", "rt") as f:
+                self.assertEqual("GGGGG", f.read().splitlines()[1])
+
+    def test_subsample_replaces_symlink(self):
+        with in_tempdir():
+            self.write_fastq_gz("in.fq.gz", ["A" * 10, "C" * 10])
+            os.symlink("in.fq.gz", "out.fq.gz")
+            subsample_fastq_gz("in.fq.gz", "out.fq.gz", 5)
+            self.assertFalse(os.path.islink("out.fq.gz"))
+            self.assertEqual(["@read0"], self.read_names("out.fq.gz"))
+
+    def test_subsample_empty_input_fails(self):
+        with in_tempdir():
+            self.write_fastq_gz("in.fq.gz", [])
+            with self.assertRaises(ValueError):
+                subsample_fastq_gz("in.fq.gz", "out.fq.gz", 1000)
+            self.assertFalse(os.path.exists("out.fq.gz"))
+            self.assertFalse(os.path.exists("out.fq.gz.tmp"))
 
 
 if __name__ == '__main__':

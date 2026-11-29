@@ -72,7 +72,7 @@ depends-on = [
 ]
 
 [tasks.run-quick-tests-base]
-cmd = "pytest test"
+cmd = "pytest test -n 8"
 depends-on = [
     {task="postinstall-base", environment = "default"},
     {task="postinstall-base", environment = "dev"},
@@ -99,6 +99,17 @@ depends-on = [
 [tasks.run-tests-at-cmr]
 depends-on = [
     { task = "run-tests-at-cmr-base", environment = "dev" }
+]
+
+[tasks.run-tests-at-cmr-large-base]
+cmd = "test/run_tests_at_cmr --large"
+depends-on = [
+    {task="build", environment = "dev"}
+]
+
+[tasks.run-tests-at-cmr-large]
+depends-on = [
+    { task = "run-tests-at-cmr-large-base", environment = "dev" }
 ]
 
 [tasks.run-tests-at-cmr-resume-base]
