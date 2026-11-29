@@ -4,6 +4,7 @@ import functools
 def pytest_addoption(parser):
     parser.addoption("--run-expensive", action="store_true", help="run expensive tests")
     parser.addoption("--run-qsub", action="store_true", help="run tests that require qsub")
+    parser.addoption("--run-large", action="store_true", help="run large tests (e.g. assemblies needing 500 GB nodes)")
     # snakemake profile
     parser.addoption("--profile", help="run snakemake with profile")
     # resume interrupted runs instead of starting from scratch
@@ -17,23 +18,24 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     config.addinivalue_line("markers", "expensive: mark test as requiring --run-expensive")
     config.addinivalue_line("markers", "qsub: mark test as requiring qsub")
+    config.addinivalue_line("markers", "large: mark test as requiring --run-large")
     pytest.snakemake_profile_arg = ''
     if config.getoption("--profile"):
         pytest.snakemake_profile_arg = f"--snakemake-profile {config.getoption('--profile')}"
     pytest.resume_tests = config.getoption("--resume")
 
 def pytest_collection_modifyitems(config, items):
-    if config.getoption("--run-expensive") and config.getoption("--run-qsub"):
-        return
-
     skip_expensive = pytest.mark.skip(reason="need --run-expensive option")
     skip_qsub = pytest.mark.skip(reason="need --run-qsub option")
+    skip_large = pytest.mark.skip(reason="need --run-large option")
 
     for item in items:
         if "expensive" in item.keywords and not config.getoption("--run-expensive"):
             item.add_marker(skip_expensive)
         if "qsub" in item.keywords and not config.getoption("--run-qsub"):
             item.add_marker(skip_qsub)
+        if "large" in item.keywords and not config.getoption("--run-large"):
+            item.add_marker(skip_large)
 
 def skip_unless_expensive(flag_option="--run-expensive"):
     def decorator(test_func):

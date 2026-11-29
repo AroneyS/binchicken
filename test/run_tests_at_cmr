@@ -22,6 +22,16 @@ import extern
 RESUME = "--resume" in sys.argv[1:]
 resume_arg = " --resume" if RESUME else ""
 
+# Also run tests marked 'large' (e.g. assemblies that need 500 GB nodes), which are
+# otherwise left out. Run before minor releases or after changing assembly strategies:
+# $ pixi run run-tests-at-cmr-large
+LARGE = "--large" in sys.argv[1:]
+
+# Per-test mqsub resources for expensive tests that need more than the default
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_manual import MQSUB_RESOURCES
+DEFAULT_MQSUB_RESOURCES = (8, 16, 8)
+
 def collect_tests(marker):
     """Collect all test nodeids marked with the given pytest marker."""
     # Unfortunately, pytest.main doesn't return nodeids directly.
@@ -47,9 +57,10 @@ print(f"Running {len(expensive_tests)} expensive tests individually via mqsub{' 
 if not expensive_tests:
     raise ValueError("No tests marked as 'expensive' found.")
 for test in expensive_tests:
-    print(f"mqsub Expensive test: {test} ..")
+    threads, mem_gb, hours = MQSUB_RESOURCES.get(test.split("::")[-1], DEFAULT_MQSUB_RESOURCES)
+    print(f"mqsub Expensive test: {test} ({threads} threads, {mem_gb} GB, {hours} h) ..")
     cmd = (
-        "mqsub --no-email -t 8 -m 16 --hours 8 --segregated-log-files --bg -- "
+        f"mqsub --no-email -t {threads} -m {mem_gb} --hours {hours} --segregated-log-files --bg -- "
         f"pixi run -e dev pytest --run-expensive{resume_arg} {test} &>>{MQSUB_OUT}"
     )
     extern.run(cmd)
@@ -57,8 +68,8 @@ for test in expensive_tests:
 # qsub tests run locally because they qsub themselves (via snakemake's aqua profile).
 # Each blocks until its whole workflow finishes, so give each its own pytest process
 # and run them concurrently rather than queueing one behind another's cluster jobs.
-qsub_tests = collect_tests('qsub')
-print(f"Running {len(qsub_tests)} qsub tests concurrently, each of which qsubs itself{' (resuming)' if RESUME else ''}..")
+qsub_tests = collect_tests('qsub' if LARGE else 'qsub and not large')
+print(f"Running {len(qsub_tests)} qsub tests concurrently, each of which qsubs itself{' (resuming)' if RESUME else ''}{' (including large)' if LARGE else ''}..")
 if not qsub_tests:
     raise ValueError("No tests marked as 'qsub' found.")
 # Remove logs from previous runs so stale results aren't mistaken for this run's
@@ -77,7 +88,7 @@ for test in qsub_tests:
                 [
                     "pixi", "run", "-e", "dev",
                     "pytest", "-s", "--run-qsub",
-                ] + (["--resume"] if RESUME else []) + [test],
+                ] + (["--resume"] if RESUME else []) + (["--run-large"] if LARGE else []) + [test],
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
             ),
