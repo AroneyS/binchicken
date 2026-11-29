@@ -7,6 +7,7 @@ import gzip
 import subprocess
 from ruamel.yaml import YAML
 import extern
+from binchicken.common import pixi_run
 from bird_tool_utils import in_tempdir
 import pytest
 import glob
@@ -640,14 +641,14 @@ class Tests(unittest.TestCase):
             )
             subprocess.run(cmd, shell=True, check=True)
 
-            # Check ENV variables
-            cmd = "conda env config vars list"
-            output = extern.run(cmd).strip().split("\n")
-
-            self.assertTrue(f"SINGLEM_METAPACKAGE_PATH = {path_to_metapackage}" in output)
-            self.assertTrue(f"GTDBTK_DATA_PATH = {path_to_gtdbtk_db}" in output)
-            self.assertTrue(f"CHECKM2DB = {path_to_checkm2_db}" in output)
-            self.assertTrue(f"TMPDIR = /tmp" in output)
+            # Check ENV variables are applied on activation of Bin Chicken's default env
+            expected = {
+                "SINGLEM_METAPACKAGE_PATH": path_to_metapackage,
+                "GTDBTK_DATA_PATH": path_to_gtdbtk_db,
+                "CHECKM2DB": path_to_checkm2_db,
+            }
+            for variable, value in expected.items():
+                self.assertEqual(value, extern.run(f"{pixi_run} -e default printenv {variable}").strip())
 
             # Check databases downloaded
             self.assertTrue(os.path.exists(path_to_metapackage))

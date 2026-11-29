@@ -4,7 +4,6 @@ channels:
 - bioconda
 dependencies:
 - bird_tool_utils_python=0.6.0
-- conda=22.9.0
 - extern=0.4.1
 - parallel=20230522
 - pigz=2.3.4

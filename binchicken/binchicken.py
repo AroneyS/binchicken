@@ -19,6 +19,7 @@ import copy
 import shutil
 from binchicken.common import fasta_to_name, pixi_run, pixi_install, workflow_identifier, BIN_INFO_COLUMNS, CHECKM2_QUALITY_COLUMNS, ELUSIVE_EDGES_COLUMNS, ELUSIVE_CLUSTERS_COLUMNS
 import re
+import json
 import threading
 
 FAST_AVIARY_MODE = "fast"
@@ -1626,40 +1627,76 @@ def iterate(args):
     else:
         logging.info(f"Aviary commands for coassembly and recovery in shell scripts at {os.path.join(args.output, 'coassemble', 'commands')}")
 
-def configure_variable(variable, value):
-    os.environ[variable] = value
-    extern.run(f"{pixi_run} -e default conda env config vars set {variable}={value}")
-    try:
-        extern.run(f"pixi run --as-is conda env config vars set {variable}={value}")
-    except extern.ExternCalledProcessError:
-        try:
-            extern.run(f"conda env config vars set {variable}={value}")
-        except extern.ExternCalledProcessError:
-            logging.warning(f"Environment variable {variable} was not set in the outer environment. This may need to be set manually.")
+def set_env_state_variables(prefix, variables):
+    """Merge variables into the env_vars of a conda/pixi environment's conda-meta/state file.
+
+    This is the file `conda env config vars set` writes, and both conda and pixi apply its
+    env_vars on activation, so conda itself is not needed. Returns False if prefix is not an
+    environment (no conda-meta directory)."""
+    meta_dir = os.path.join(prefix, "conda-meta")
+    if not os.path.isdir(meta_dir):
+        return False
+
+    state_path = os.path.join(meta_dir, "state")
+    state = {}
+    if os.path.exists(state_path):
+        with open(state_path) as f:
+            content = f.read().strip()
+        if content:
+            state = json.loads(content)
+    state.setdefault("env_vars", {}).update(variables)
+
+    tmp_path = state_path + ".tmp"
+    with open(tmp_path, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp_path, state_path)
+    return True
+
+def configure_variables(variables):
+    """Set environment variables for this process, Bin Chicken's default pixi environment and
+    the environment Bin Chicken was run from (conda or pixi, via CONDA_PREFIX)."""
+    if not variables:
+        return
+    os.environ.update(variables)
+
+    default_prefix = extern.run(f"{pixi_run} -e default printenv CONDA_PREFIX").strip().splitlines()[-1]
+    if not set_env_state_variables(default_prefix, variables):
+        raise ValueError(f"Bin Chicken's default pixi environment was not found at {default_prefix}")
+
+    outer_prefix = os.environ.get("CONDA_PREFIX")
+    if not outer_prefix:
+        logging.warning(f"No active conda/pixi environment (CONDA_PREFIX unset), so {', '.join(variables)} were not set in the outer environment. These may need to be set manually.")
+    elif os.path.realpath(outer_prefix) != os.path.realpath(default_prefix):
+        if not set_env_state_variables(outer_prefix, variables):
+            logging.warning(f"CONDA_PREFIX {outer_prefix} is not a conda/pixi environment, so {', '.join(variables)} were not set in the outer environment. These may need to be set manually.")
 
 def build(args):
     output_dir = os.path.join(args.output, "build")
     shutil.rmtree(output_dir, ignore_errors=True)
     os.makedirs(output_dir, exist_ok=True)
 
+    # Create pixi environments first: env variables are stored in the default environment,
+    # and database downloads run in them with `pixi run --as-is`
+    extern.run(pixi_install)
+
     # Setup env variables
+    variables = {}
     if args.set_tmp_dir:
-        configure_variable("TMPDIR", args.set_tmp_dir)
+        variables["TMPDIR"] = args.set_tmp_dir
 
     if args.singlem_metapackage:
-        configure_variable("SINGLEM_METAPACKAGE_PATH", args.singlem_metapackage)
+        variables["SINGLEM_METAPACKAGE_PATH"] = args.singlem_metapackage
 
     if args.gtdbtk_db:
-        configure_variable("GTDBTK_DATA_PATH", args.gtdbtk_db)
+        variables["GTDBTK_DATA_PATH"] = args.gtdbtk_db
 
     if args.checkm2_db:
-        configure_variable("CHECKM2DB", args.checkm2_db)
+        variables["CHECKM2DB"] = args.checkm2_db
 
     if args.metabuli_db:
-        configure_variable("METABULI_DB_PATH", args.metabuli_db)
+        variables["METABULI_DB_PATH"] = args.metabuli_db
 
-    # Create pixi environments first: database downloads run in them with `pixi run --as-is`
-    extern.run(pixi_install)
+    configure_variables(variables)
 
     if not args.skip_aviary_envs:
         logging.info(f"Creating Aviary environments")
