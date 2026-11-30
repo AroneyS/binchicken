@@ -31,8 +31,9 @@ binchicken build \
   --metabuli-db /metabuli/db/dir
 ```
 
-Alternatively, set directory to contain subprocess conda environments and environment variables manually.
-Subprocess conda environments will be created when required.
+`binchicken build` stores these paths as environment variables in the `conda-meta/state` file of Bin Chicken's own pixi environment and of the active conda/pixi environment (`$CONDA_PREFIX`), which both conda and pixi apply on activation.
+
+Alternatively, set the environment variables manually, e.g. with conda (pixi also applies variables set this way):
 
 ```bash
 conda env config vars set SINGLEM_METAPACKAGE_PATH="/metapackage/dir"

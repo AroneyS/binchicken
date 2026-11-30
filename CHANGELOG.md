@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `build` set environment variables before installing its pixi environments, failing on a fresh install
 - `iterate` now falls back to `--aviary-outputs`/`--new-genomes` when the prior run's `recovered/` dir has no bins passing the quality thresholds, instead of failing with "Programming error: no bins to evaluate"
 - `--assemble-unmapped` with `--file-hierarchy` (default for >=10,000 samples) collected no reference genomes, so no reads were unmapped; without `--run-qc` it failed with a `KeyError`
 - `sketch_samples.py` sketched the header of appraise tables (with `found_in`) as a sample named `sample`, dropped the last kept sample when `--taxa-of-interest`/`--exclude-taxa` filtered the final rows, and merged stale per-chunk signature files from earlier runs
@@ -26,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `build` writes database/tmpdir environment variables directly to the environments' `conda-meta/state` (as `conda env config vars set` did), so conda is no longer a dependency
 - Smaller cluster resource requests: memory is no longer 8 GB per thread for every rule. Rules whose memory scales with input (`sketch_samples`, `distance_samples`, `abundance_weighting`, `target_weighting`, `update_appraise`) request 10x input size within 16 GB to their previous request, and others use fixed requests (e.g. `map_reads` 64 GB, `qc_reads` 16 GB, `count_bp_*`/`filter_bam_files`/`bam_to_fastq` 8 GB with 8 threads). `target_elusive` and `cluster_graph` are unchanged. Memory still doubles on each retry
 - List-writing rules run locally instead of being submitted as cluster jobs, and the per-sample SingleM OTU table rename is now part of `singlem pipe` jobs (removing one cluster job per sample)
 - `coverm filter` now uses its `--threads` for output compression

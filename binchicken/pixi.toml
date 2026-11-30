@@ -23,7 +23,6 @@ pyopenssl = ">22.1.0"
 # has moved" because the repo-root .pixi/pixi.toml symlinks give two paths to one env.
 # TODO: check https://github.com/prefix-dev/pixi/issues/7335 before raising the cap.
 pixi = ">=0.72.1,<0.82"
-conda = "*"
 pip = ">=26.2"
 
 [feature.main.tasks]
