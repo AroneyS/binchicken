@@ -1761,6 +1761,7 @@ class Tests(unittest.TestCase):
                 f"--sample-singlem-dir {SAMPLE_QUERY_DIR} "
                 f"--sample-query-dir {SAMPLE_QUERY_DIR} "
                 f"--sample-read-size {SAMPLE_READ_SIZE} "
+                f"--singlem-metapackage {METAPACKAGE} "
                 f"--output test "
                 f"--dryrun "
                 f"--snakemake-args \" --quiet rules\" "
