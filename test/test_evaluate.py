@@ -278,7 +278,8 @@ class Tests(unittest.TestCase):
 
     def test_evaluate_metapackage_env_variable(self):
         with in_tempdir():
-            os.environ['SINGLEM_METAPACKAGE_PATH'] = METAPACKAGE
+            # Set for the subprocess only: setting os.environ would leak into later tests
+            env = {**os.environ, 'SINGLEM_METAPACKAGE_PATH': METAPACKAGE}
             cmd = (
                 f"binchicken evaluate "
                 f"--coassemble-output {MOCK_COASSEMBLE} "
@@ -287,7 +288,7 @@ class Tests(unittest.TestCase):
                 f"--snakemake-args \"singlem_summarise_bins\" "
             )
             import subprocess
-            _ = subprocess.run(cmd, shell=True, check=True, capture_output=True, env=os.environ)
+            _ = subprocess.run(cmd, shell=True, check=True, capture_output=True, env=env)
 
             summarise_path = os.path.join("test", "evaluate", "summarise", "bins_summarised.otu_table.tsv")
             self.assertTrue(os.path.exists(summarise_path))

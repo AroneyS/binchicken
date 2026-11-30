@@ -1919,7 +1919,8 @@ class Tests(unittest.TestCase):
 
     def test_coassemble_metapackage_env_variable(self):
         with in_tempdir():
-            os.environ['SINGLEM_METAPACKAGE_PATH'] = METAPACKAGE
+            # Set for the subprocess only: setting os.environ would leak into later tests
+            env = {**os.environ, 'SINGLEM_METAPACKAGE_PATH': METAPACKAGE}
             cmd = (
                 f"binchicken coassemble "
                 f"--forward {SAMPLE_READS_FORWARD} "
@@ -1930,7 +1931,7 @@ class Tests(unittest.TestCase):
                 f"--output test "
                 f"--snakemake-args \"singlem_appraise_filtered\" "
             )
-            _ = subprocess.run(cmd, shell=True, check=True, capture_output=True, env=os.environ)
+            _ = subprocess.run(cmd, shell=True, check=True, capture_output=True, env=env)
 
             appraise_path = os.path.join("test", "coassemble", "appraise", "binned.otu_table.tsv")
             self.assertTrue(os.path.exists(appraise_path))
@@ -2573,6 +2574,7 @@ class Tests(unittest.TestCase):
                 f"binchicken coassemble "
                 f"--forward SRR8334323 SRR8334324 "
                 f"--sra "
+                f"--singlem-metapackage {METAPACKAGE} "
                 f"--genomes {GENOMES} "
                 f"--output test "
                 f"--dryrun "
@@ -2633,6 +2635,7 @@ class Tests(unittest.TestCase):
                 f"binchicken coassemble "
                 f"--forward SRR3309137 SRR8334323 SRR8334324 "
                 f"--sra "
+                f"--singlem-metapackage {METAPACKAGE} "
                 f"--output test "
                 f"--snakemake-args \" --config mock_sra=True\" "
             )
