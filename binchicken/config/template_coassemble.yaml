@@ -25,6 +25,8 @@ max_recovery_samples: 1
 max_sample_combinations: false
 abundance_weighted: false
 abundance_weighted_samples: []
+marginal_targets: false
+targets_per_gbp: false
 kmer_precluster: false
 precluster_distances: false
 precluster_size: 1

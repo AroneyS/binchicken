@@ -61,6 +61,15 @@ Instead, `--abundance-weighted` can be used to weight target sequences by their 
 This prioritises recovery of the most abundant lineages.
 The samples for which abundances are calculated can be restricted using `--abundance-weighted-samples`.
 
+## Coassembly ranking (experimental)
+
+By default, coassemblies are ranked independently, so several coassemblies from different samples may all target the same lineages.
+`--marginal-targets` instead ranks coassemblies greedily, scoring each by the targets not already covered by a higher-ranked coassembly.
+`total_targets` then reports these newly covered targets.
+`--targets-per-gbp` ranks coassemblies by targets per Gbp of reads, favouring cheaper coassemblies.
+Together, they maximise the number of distinct targets covered per Gbp assembled.
+Both are compatible with `--abundance-weighted`.
+
 ## Kmer preclustering
 
 Clustering groups of more than 1000 samples quickly leads to memory issues due to combinatorics.
@@ -294,6 +303,19 @@ Restrict sequence weighting to these samples. Remaining samples will
 Restrict sequence weighting to these samples, newline separated.
   Remaining samples will still be used for coassembly [default: use all
   samples]
+
+**\--marginal-targets**
+
+Rank coassemblies greedily by targets not already covered by a
+  higher-ranked coassembly, so that coassemblies targeting the same
+  lineages are not all ranked highly. total_targets then reports these
+  newly covered targets [default: False]
+
+**\--targets-per-gbp**
+
+Rank coassemblies by targets per Gbp of reads, rather than by total
+  targets. Combine with --marginal-targets to maximise targets covered
+  per Gbp assembled [default: False]
 
 **\--kmer-precluster** {never,large,always}
 
