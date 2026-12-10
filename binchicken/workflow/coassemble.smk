@@ -1030,6 +1030,8 @@ checkpoint cluster_graph:
         max_coassembly_samples = config["max_coassembly_samples"],
         max_recovery_samples = config["max_recovery_samples"],
         single_assembly = config["single_assembly"],
+        marginal_targets = config.get("marginal_targets", False),
+        targets_per_gbp = config.get("targets_per_gbp", False),
     threads: 64
     resources:
         mem_mb=get_mem_mb_no_attempts,
@@ -1054,6 +1056,8 @@ checkpoint cluster_graph:
         "--exclude-coassemblies {input.exclude_coassemblies} "
         "--single-assembly {params.single_assembly} "
         "--anchor-samples {input.anchor_samples} "
+        "--marginal-targets {params.marginal_targets} "
+        "--targets-per-gbp {params.targets_per_gbp} "
         "--threads {threads} "
         "--log {resources.log_path}"
 

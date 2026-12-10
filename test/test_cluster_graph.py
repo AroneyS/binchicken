@@ -2,10 +2,11 @@
 
 import unittest
 import os
+import random
 os.environ["POLARS_MAX_THREADS"] = "1"
 import polars as pl
 from polars.testing import assert_frame_equal, assert_series_equal
-from binchicken.workflow.scripts.cluster_graph import pipeline, join_list_subsets, accumulate_clusters, find_recover_candidates
+from binchicken.workflow.scripts.cluster_graph import pipeline, join_list_subsets, accumulate_clusters, find_recover_candidates, select_clusters
 
 ELUSIVE_EDGES_COLUMNS={
     "style": str,
@@ -1417,6 +1418,204 @@ class Tests(unittest.TestCase):
                     .to_list()
                 )
                 self.assertEqual([["a", "b", "c", "d"]], observed)
+
+    def overlapping_edges(self):
+        elusive_edges = pl.DataFrame([
+            ["match", 2, "1,2", "0,1,2,3,4,5"],
+            ["match", 2, "3,4", "0,1,2,3,4"],
+            ["match", 2, "5,6", "10,11,12"],
+        ], orient="row", schema=ELUSIVE_EDGES_COLUMNS)
+        read_size = pl.DataFrame([
+            [str(i), 1000] for i in range(1, 7)
+        ], orient="row", schema=READ_SIZE_COLUMNS)
+        return elusive_edges, read_size
+
+    def test_cluster_overlapping_targets_default(self):
+        elusive_edges, read_size = self.overlapping_edges()
+        expected = pl.DataFrame([
+            ["1,2", 2, 6, 2000, "1,2,3,4", "coassembly_0"],
+            ["3,4", 2, 5, 2000, "1,2,3,4", "coassembly_1"],
+            ["5,6", 2, 3, 2000, "5,6", "coassembly_2"],
+        ], orient="row", schema=ELUSIVE_CLUSTERS_COLUMNS)
+        observed = pipeline(elusive_edges, read_size)
+        self.assertDataFrameEqual(expected, observed)
+
+    def test_cluster_marginal_targets(self):
+        # 3,4 only targets lineages already targeted by 1,2, so drops below 5,6
+        elusive_edges, read_size = self.overlapping_edges()
+        expected = pl.DataFrame([
+            ["1,2", 2, 6, 2000, "1,2,3,4", "coassembly_0"],
+            ["5,6", 2, 3, 2000, "5,6", "coassembly_1"],
+            ["3,4", 2, 0, 2000, "1,2,3,4", "coassembly_2"],
+        ], orient="row", schema=ELUSIVE_CLUSTERS_COLUMNS)
+        observed = pipeline(elusive_edges, read_size, MARGINAL_TARGETS=True)
+        self.assertDataFrameEqual(expected, observed)
+
+    def test_cluster_targets_per_gbp(self):
+        elusive_edges = pl.DataFrame([
+            ["match", 2, "1,2", "0,1,2,3,4,5"],
+            ["match", 2, "3,4", "10,11"],
+        ], orient="row", schema=ELUSIVE_EDGES_COLUMNS)
+        read_size = pl.DataFrame([
+            ["1", 1000],
+            ["2", 1000],
+            ["3", 100],
+            ["4", 100],
+        ], orient="row", schema=READ_SIZE_COLUMNS)
+
+        expected_default = pl.DataFrame([
+            ["1,2", 2, 6, 2000, "1,2", "coassembly_0"],
+            ["3,4", 2, 2, 200, "3,4", "coassembly_1"],
+        ], orient="row", schema=ELUSIVE_CLUSTERS_COLUMNS)
+        self.assertDataFrameEqual(expected_default, pipeline(elusive_edges, read_size))
+
+        expected = pl.DataFrame([
+            ["3,4", 2, 2, 200, "3,4", "coassembly_0"],
+            ["1,2", 2, 6, 2000, "1,2", "coassembly_1"],
+        ], orient="row", schema=ELUSIVE_CLUSTERS_COLUMNS)
+        observed = pipeline(elusive_edges, read_size, TARGETS_PER_GBP=True)
+        self.assertDataFrameEqual(expected, observed)
+
+    def test_cluster_marginal_targets_per_gbp(self):
+        elusive_edges = pl.DataFrame([
+            ["match", 2, "1,2", "0,1,2,3,4,5"],
+            ["match", 2, "3,4", "0,1,2,3,20"],
+            ["match", 2, "5,6", "30"],
+        ], orient="row", schema=ELUSIVE_EDGES_COLUMNS)
+        read_size = pl.DataFrame([
+            ["1", 1000],
+            ["2", 1000],
+            ["3", 100],
+            ["4", 100],
+            ["5", 1000],
+            ["6", 1000],
+        ], orient="row", schema=READ_SIZE_COLUMNS)
+
+        # 3,4: 5/200; then 1,2: 2 new targets (4,5) /2000; then 5,6: 1/2000 (larger samples_hash tie-break not needed)
+        expected = pl.DataFrame([
+            ["3,4", 2, 5, 200, "1,2,3,4", "coassembly_0"],
+            ["1,2", 2, 2, 2000, "1,2,3,4", "coassembly_1"],
+            ["5,6", 2, 1, 2000, "5,6", "coassembly_2"],
+        ], orient="row", schema=ELUSIVE_CLUSTERS_COLUMNS)
+        observed = pipeline(elusive_edges, read_size, MARGINAL_TARGETS=True, TARGETS_PER_GBP=True)
+        self.assertDataFrameEqual(expected, observed)
+
+    def test_cluster_marginal_targets_weighted(self):
+        elusive_edges = pl.DataFrame([
+            ["match", 2, "1,2", "0,1"],
+            ["match", 2, "3,4", "0,2"],
+            ["match", 2, "5,6", "3"],
+        ], orient="row", schema=ELUSIVE_EDGES_COLUMNS)
+        read_size = pl.DataFrame([
+            [str(i), 1000] for i in range(1, 7)
+        ], orient="row", schema=READ_SIZE_COLUMNS)
+        weightings = pl.DataFrame([
+            ["0", 5.0],
+            ["1", 5.0],
+            ["2", 1.0],
+            ["3", 3.0],
+        ], orient="row", schema=TARGET_WEIGHTING_COLUMNS)
+
+        expected_default = pl.DataFrame([
+            ["1,2", 2, 10, 2000, "1,2,3,4", "coassembly_0"],
+            ["3,4", 2, 6, 2000, "1,2,3,4", "coassembly_1"],
+            ["5,6", 2, 3, 2000, "5,6", "coassembly_2"],
+        ], orient="row", schema=ELUSIVE_CLUSTERS_COLUMNS)
+        self.assertDataFrameEqual(expected_default, pipeline(elusive_edges, read_size, weightings))
+
+        expected = pl.DataFrame([
+            ["1,2", 2, 10, 2000, "1,2,3,4", "coassembly_0"],
+            ["5,6", 2, 3, 2000, "5,6", "coassembly_1"],
+            ["3,4", 2, 1, 2000, "1,2,3,4", "coassembly_2"],
+        ], orient="row", schema=ELUSIVE_CLUSTERS_COLUMNS)
+        observed = pipeline(elusive_edges, read_size, weightings, MARGINAL_TARGETS=True)
+        self.assertDataFrameEqual(expected, observed)
+
+    def test_cluster_marginal_targets_sample_reuse(self):
+        # 1,3 has more new targets than 3,4 but reuses sample 1, so is dropped
+        elusive_edges = pl.DataFrame([
+            ["match", 2, "1,2", "0,1,2,3"],
+            ["match", 2, "1,3", "4,5,6"],
+            ["match", 2, "3,4", "7"],
+        ], orient="row", schema=ELUSIVE_EDGES_COLUMNS)
+        read_size = pl.DataFrame([
+            [str(i), 1000] for i in range(1, 5)
+        ], orient="row", schema=READ_SIZE_COLUMNS)
+
+        expected = pl.DataFrame([
+            ["1,2", 2, 4, 2000, "1,2", "coassembly_0"],
+            ["3,4", 2, 1, 2000, "3,4", "coassembly_1"],
+        ], orient="row", schema=ELUSIVE_CLUSTERS_COLUMNS)
+        observed = (
+            pipeline(elusive_edges, read_size, MARGINAL_TARGETS=True, MAX_RECOVERY_SAMPLES=2)
+        )
+        self.assertDataFrameEqual(expected, observed)
+
+    def test_cluster_marginal_targets_empty(self):
+        elusive_edges = pl.DataFrame([
+            ["match", 2, "1,2", "0"],
+        ], orient="row", schema=ELUSIVE_EDGES_COLUMNS)
+        read_size = pl.DataFrame([
+            ["1", 1000],
+            ["2", 1000],
+        ], orient="row", schema=READ_SIZE_COLUMNS)
+
+        expected = pl.DataFrame([], orient="row", schema=ELUSIVE_CLUSTERS_COLUMNS)
+        observed = pipeline(elusive_edges, read_size, MARGINAL_TARGETS=True, MAX_COASSEMBLY_SIZE=1000)
+        self.assertDataFrameEqual(expected, observed)
+
+    def test_select_clusters_lazy_matches_naive_greedy(self):
+        rng = random.Random(42)
+        num_samples = 30
+        rows = []
+        for _ in range(300):
+            samples = sorted(rng.sample(range(num_samples), rng.choice([2, 3])))
+            targets = sorted(set(rng.choices(range(150), k=rng.randint(1, 15))))
+            size = rng.choice([100, 200, 500, 1000, 5000])
+            rows.append([[str(s) for s in samples], targets, size])
+        weights = {t: rng.choice([0.5, 1.0, 2.0, 3.0]) for t in range(150)}
+
+        for weightings_dict in [{}, weights]:
+            for per_gbp in [False, True]:
+                with pl.StringCache():
+                    df = (
+                        pl.DataFrame(rows, orient="row", schema={"samples": pl.List(pl.Utf8), "target_ids": pl.List(pl.UInt64), "total_size": pl.Int64})
+                        .with_columns(pl.col("samples").cast(pl.List(pl.Categorical)))
+                        .with_columns(
+                            samples_hash = pl.col("samples").list.sort().hash(),
+                            length = pl.col("samples").list.len(),
+                            total_targets = pl.lit(0.0),
+                            )
+                        .unique("samples_hash", keep="first", maintain_order=True)
+                    )
+                    observed = select_clusters(df, weightings_dict, marginal_targets=True, targets_per_gbp=per_gbp)
+                    observed_samples = observed.get_column("samples").cast(pl.List(pl.Utf8)).to_list()
+                    observed_gains = observed.get_column("total_targets").to_list()
+
+                    # Naive greedy: recompute every candidate's marginal score at every step
+                    candidates = list(df.select("samples", "target_ids", "total_size", "samples_hash").cast({"samples": pl.List(pl.Utf8)}).iter_rows())
+                    covered = set()
+                    used = {}
+                    expected_samples = []
+                    expected_gains = []
+                    while candidates:
+                        def key(c):
+                            gain = sum(weightings_dict.get(t, 0) if weightings_dict else 1 for t in c[1] if t not in covered)
+                            cost = max(c[2], 1) / 10**9 if per_gbp else 1.0
+                            return (-gain / cost, c[2], c[3]), gain
+                        best = min(candidates, key=lambda c: key(c)[0])
+                        candidates.remove(best)
+                        used_size = used.setdefault(len(best[0]), set())
+                        if any(s in used_size for s in best[0]):
+                            continue
+                        used_size.update(best[0])
+                        expected_gains.append(key(best)[1])
+                        covered.update(best[1])
+                        expected_samples.append(best[0])
+
+                    self.assertEqual(expected_samples, observed_samples)
+                    for e, o in zip(expected_gains, observed_gains):
+                        self.assertAlmostEqual(e, o)
 
 
 if __name__ == '__main__':

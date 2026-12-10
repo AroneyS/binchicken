@@ -659,6 +659,8 @@ def set_standard_args(args):
     args.abundance_weighted = False
     args.abundance_weighted_samples_list = None
     args.abundance_weighted_samples = []
+    args.marginal_targets = False
+    args.targets_per_gbp = False
     args.kmer_precluster = PRECLUSTER_NEVER_MODE
     args.precluster_distances = None
     args.precluster_size = 100
@@ -1039,6 +1041,8 @@ def coassemble(args, iteration=None):
         "max_sample_combinations": args.max_sample_combinations if args.max_sample_combinations else None,
         "abundance_weighted": args.abundance_weighted,
         "abundance_weighted_samples": args.abundance_weighted_samples,
+        "marginal_targets": args.marginal_targets,
+        "targets_per_gbp": args.targets_per_gbp,
         "kmer_precluster": kmer_precluster,
         "precluster_distances": args.precluster_distances,
         "precluster_size": args.precluster_size,
@@ -1992,6 +1996,8 @@ def main():
         coassemble_clustering.add_argument("--abundance-weighted", action="store_true", help="Weight sequences by mean sample abundance when ranking clusters [default: False]")
         coassemble_clustering.add_argument("--abundance-weighted-samples", nargs='+', help="Restrict sequence weighting to these samples. Remaining samples will still be used for coassembly [default: use all samples]", default=[])
         coassemble_clustering.add_argument("--abundance-weighted-samples-list", help="Restrict sequence weighting to these samples, newline separated. Remaining samples will still be used for coassembly [default: use all samples]", default=[])
+        coassemble_clustering.add_argument("--marginal-targets", action="store_true", help="Rank coassemblies greedily by targets not already covered by a higher-ranked coassembly, so that coassemblies targeting the same lineages are not all ranked highly. total_targets then reports these newly covered targets [default: False]")
+        coassemble_clustering.add_argument("--targets-per-gbp", action="store_true", help="Rank coassemblies by targets per Gbp of reads, rather than by total targets. Combine with --marginal-targets to maximise targets covered per Gbp assembled [default: False]")
         coassemble_clustering.add_argument("--kmer-precluster", help="Run kmer preclustering using unbinned window sequences as kmers. [default: large; perform preclustering when given >1000 samples]",
                                     default=PRECLUSTER_SIZE_DEP_MODE, choices=[PRECLUSTER_NEVER_MODE, PRECLUSTER_SIZE_DEP_MODE, PRECLUSTER_ALWAYS_MODE])
         coassemble_clustering.add_argument("--precluster-distances", help="Distance file in the format of `sourmash scripts pairwise`. If provided, kmer sketching and clustering is skipped.")

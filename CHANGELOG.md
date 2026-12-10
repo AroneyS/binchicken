@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--marginal-targets`: rank coassemblies greedily by targets not already covered by a higher-ranked coassembly (lazy-greedy weighted max coverage), so redundant coassemblies targeting the same lineages are ranked lower
+- `--targets-per-gbp`: rank coassemblies by targets per Gbp of reads; combine with `--marginal-targets` to maximise distinct targets covered per Gbp assembled
+
 ## [0.17.0] - 2026-12-02
 
 ### Fixed

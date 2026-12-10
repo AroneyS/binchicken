@@ -5,6 +5,8 @@
 # Author: Samuel Aroney
 
 import polars as pl
+import numpy as np
+import heapq
 import itertools
 import os
 import logging
@@ -41,6 +43,8 @@ TARGET_WEIGHTING_COLUMNS = {
 #   --exclude-coassemblies {input.exclude_coassemblies} \
 #   --single-assembly {params.single_assembly} \
 #   --anchor-samples {input.anchor_samples} \
+#   --marginal-targets {params.marginal_targets} \
+#   --targets-per-gbp {params.targets_per_gbp} \
 #   --threads {threads} \
 #   --log {log}
 # """
@@ -92,6 +96,110 @@ def accumulate_clusters(x):
 
     return pl.Series(choices, dtype=pl.Boolean)
 
+def flatten_list_column(series):
+    """
+    Flatten a list column into (offsets, values) numpy arrays, where row i's values are values[offsets[i]:offsets[i+1]]
+    """
+    lengths = series.list.len().fill_null(0).to_numpy()
+    offsets = np.zeros(len(lengths) + 1, dtype=np.int64)
+    np.cumsum(lengths, out=offsets[1:])
+    values = series.explode().drop_nulls().to_numpy()
+    return offsets, values
+
+def select_clusters(df, weightings_dict, marginal_targets=False, targets_per_gbp=False):
+    """
+    Greedily choose clusters, using each sample at most once per cluster size.
+
+    Default: rank by total_targets (then smallest total_size, then samples_hash).
+    targets_per_gbp: rank by total_targets per Gbp of reads instead.
+    marginal_targets: lazy-greedy weighted max coverage. Each cluster is scored only by the targets not already
+        covered by a higher-ranked cluster, and total_targets is replaced by that marginal score.
+
+    Adds a "rank" column giving selection order.
+    """
+    if not marginal_targets:
+        if targets_per_gbp:
+            df = df.with_columns(score = pl.col("total_targets") / pl.col("total_size").fill_null(0).clip(lower_bound=1))
+        else:
+            df = df.with_columns(score = pl.col("total_targets"))
+
+        return (
+            df
+            # samples_hash breaks ties so greedy cluster selection is deterministic
+            .sort("score", "total_size", "samples_hash", descending=[True, False, False])
+            .with_columns(
+                unique_samples =
+                    pl.col("samples")
+                    .map_batches(accumulate_clusters, return_dtype=pl.Boolean),
+                )
+            .filter(pl.col("unique_samples"))
+            .drop("unique_samples", "score")
+            .with_row_index("rank")
+        )
+
+    if df.height == 0:
+        return df.with_row_index("rank")
+
+    logging.info(f"Selecting clusters by marginal targets from {df.height} candidates")
+    target_offsets, target_values = flatten_list_column(df.get_column("target_ids"))
+    unique_targets, dense_targets = np.unique(target_values, return_inverse=True)
+    if weightings_dict:
+        weights = np.array([weightings_dict.get(t, 0) for t in unique_targets.tolist()], dtype=np.float64)
+    else:
+        weights = np.ones(len(unique_targets), dtype=np.float64)
+
+    sample_offsets, sample_values = flatten_list_column(df.get_column("samples").list.eval(pl.element().to_physical()))
+    sample_values = sample_values.tolist()
+    sample_offsets = sample_offsets.tolist()
+    target_offsets = target_offsets.tolist()
+
+    sizes = df.get_column("total_size").fill_null(0).to_list()
+    hashes = df.get_column("samples_hash").to_list()
+    if targets_per_gbp:
+        costs = [max(s, 1) / 10**9 for s in sizes]
+    else:
+        costs = [1.0] * len(sizes)
+
+    row_ids = np.repeat(np.arange(df.height), np.diff(target_offsets))
+    initial_gains = np.bincount(row_ids, weights=weights[dense_targets], minlength=df.height)
+    heap = [(-g / c, s, h, i) for i, (g, c, s, h) in enumerate(zip(initial_gains.tolist(), costs, sizes, hashes))]
+    heapq.heapify(heap)
+
+    covered = np.zeros(len(unique_targets), dtype=bool)
+    clustered_samples = {}
+    chosen = []
+    chosen_gains = []
+    while heap:
+        _, size, samples_hash, i = heapq.heappop(heap)
+        segment = dense_targets[target_offsets[i]:target_offsets[i + 1]]
+        new_targets = segment[~covered[segment]]
+        gain = float(weights[new_targets].sum())
+        key = (-gain / costs[i], size, samples_hash, i)
+
+        # Scores only decrease as targets are covered (submodular), so the stored key is an upper bound.
+        # If the updated key still beats the best remaining stored key, this cluster is the true best.
+        if heap and key > heap[0]:
+            heapq.heappush(heap, key)
+            continue
+
+        samples = sample_values[sample_offsets[i]:sample_offsets[i + 1]]
+        used = clustered_samples.setdefault(len(samples), set())
+        if any(s in used for s in samples):
+            continue
+
+        used.update(samples)
+        covered[new_targets] = True
+        chosen.append(i)
+        chosen_gains.append(gain)
+
+    logging.info(f"Selected {len(chosen)} clusters covering {int(covered.sum())} of {len(unique_targets)} targets")
+
+    return (
+        df.select(pl.all().gather(pl.Series(chosen, dtype=pl.UInt32)))
+        .with_columns(total_targets = pl.Series(chosen_gains, dtype=pl.Float64))
+        .with_row_index("rank")
+    )
+
 def find_recover_candidates(df, samples_df, MAX_RECOVERY_SAMPLES=20, CHUNK_SIZE=10000):
     if df.height == 0:
         return df.with_columns(recover_candidates = pl.lit([]).cast(pl.List(pl.Categorical)))
@@ -142,7 +250,9 @@ def pipeline(
         MAX_SAMPLES_COMBINATIONS=100,
         COASSEMBLY_SAMPLES=[],
         EXCLUDE_COASSEMBLIES=[],
-        single_assembly=False):
+        single_assembly=False,
+        MARGINAL_TARGETS=False,
+        TARGETS_PER_GBP=False):
 
     logging.info(f"Polars using {str(pl.thread_pool_size())} threads")
 
@@ -346,15 +456,12 @@ def pipeline(
                 .then(pl.col("target_ids").list.eval(pl.element().replace_strict(weightings_dict, default=0)).list.sum())
                 .otherwise(pl.col("target_ids").list.len()),
             )
-            # samples_hash breaks ties so greedy cluster selection is deterministic
-            .sort("total_targets", "total_size", "samples_hash", descending=[True, False, False])
-            .with_columns(
-                unique_samples = 
-                    pl.col("samples")
-                    .map_batches(accumulate_clusters, return_dtype=pl.Boolean),
+            .pipe(
+                select_clusters,
+                weightings_dict=weightings_dict,
+                marginal_targets=MARGINAL_TARGETS,
+                targets_per_gbp=TARGETS_PER_GBP,
                 )
-            .filter(pl.col("unique_samples"))
-            .drop("unique_samples")
             .pipe(
                 join_list_subsets,
                 df2=coassembly_edges
@@ -375,11 +482,15 @@ def pipeline(
                 .cast(pl.List(pl.Utf8))
                 .list.sort()
                 .list.join(","),
-                total_targets = pl.when(pl.col("weighting"))
+                # Marginal total_targets excludes targets covered by higher-ranked clusters, so keep it as is
+                total_targets = pl.when(pl.col("weighting") | pl.lit(MARGINAL_TARGETS))
                     .then(pl.col("total_targets"))
                     .otherwise(pl.col("target_ids").list.len()),
                 )
-            .sort("total_targets", "total_size", "samples", descending=[True, False, True])
+            .pipe(
+                lambda df: df.sort("rank") if (MARGINAL_TARGETS or TARGETS_PER_GBP)
+                else df.sort("total_targets", "total_size", "samples", descending=[True, False, True])
+                )
             .with_row_index("coassembly")
             .select(
                 "samples", "length", "total_targets", "total_size", "recover_samples",
@@ -408,6 +519,8 @@ def main():
     parser.add_argument("--exclude-coassemblies", nargs='?', default=None, help="List file of excluded coassemblies")
     parser.add_argument("--single-assembly", type=lambda x: x.lower() == 'true', nargs='?', const=True, default=False, help="Single assembly mode (True/False)")
     parser.add_argument("--anchor-samples", nargs='?', default=None, help="List file of anchor samples")
+    parser.add_argument("--marginal-targets", type=lambda x: x.lower() == 'true', nargs='?', const=True, default=False, help="Rank clusters by targets not covered by higher-ranked clusters (True/False)")
+    parser.add_argument("--targets-per-gbp", type=lambda x: x.lower() == 'true', nargs='?', const=True, default=False, help="Rank clusters by targets per Gbp of reads (True/False)")
     parser.add_argument("--threads", type=int, default=1, help="Number of threads for Polars")
     parser.add_argument("--log", default=None, help="Log file path")
     args = parser.parse_args()
@@ -470,6 +583,8 @@ def main():
         MIN_CLUSTER_TARGETS=min_cluster_targets,
         MAX_SAMPLES_COMBINATIONS=MAX_SAMPLES_COMBINATIONS,
         single_assembly=single_assembly,
+        MARGINAL_TARGETS=args.marginal_targets,
+        TARGETS_PER_GBP=args.targets_per_gbp,
     )
     clusters.write_csv(args.elusive_clusters, separator="\t")
 

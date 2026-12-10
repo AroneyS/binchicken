@@ -1879,6 +1879,31 @@ class Tests(unittest.TestCase):
             self.assertTrue("\nfinish_mapping" not in output)
             self.assertTrue("\naviary_commands" in output)
 
+    def test_coassemble_marginal_targets_dryrun(self):
+        with in_tempdir():
+            cmd = (
+                f"binchicken coassemble "
+                f"--marginal-targets "
+                f"--targets-per-gbp "
+                f"--forward {SAMPLE_READS_FORWARD} "
+                f"--reverse {SAMPLE_READS_REVERSE} "
+                f"--genomes {GENOMES} "
+                f"--genome-transcripts {GENOME_TRANSCRIPTS} "
+                f"--sample-singlem {SAMPLE_SINGLEM} "
+                f"--sample-read-size {SAMPLE_READ_SIZE} "
+                f"--genome-singlem {GENOME_SINGLEM} "
+                f"--singlem-metapackage {METAPACKAGE} "
+                f"--output test "
+                f"--dryrun "
+                f"--snakemake-args \" --quiet rules\" "
+            )
+            output = extern.run(cmd)
+
+            self.assertTrue("\ncluster_graph" in output)
+            config = load_configfile(os.path.join("test", "config.yaml"))
+            self.assertTrue(config["marginal_targets"])
+            self.assertTrue(config["targets_per_gbp"])
+
     def test_coassemble_weighted_dryrun(self):
         with in_tempdir():
             cmd = (

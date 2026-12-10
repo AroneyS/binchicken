@@ -294,6 +294,19 @@ Restrict sequence weighting to these samples, newline separated.
   Remaining samples will still be used for coassembly [default: use all
   samples]
 
+**\--marginal-targets**
+
+Rank coassemblies greedily by targets not already covered by a
+  higher-ranked coassembly, so that coassemblies targeting the same
+  lineages are not all ranked highly. total_targets then reports these
+  newly covered targets [default: False]
+
+**\--targets-per-gbp**
+
+Rank coassemblies by targets per Gbp of reads, rather than by total
+  targets. Combine with --marginal-targets to maximise targets covered
+  per Gbp assembled [default: False]
+
 **\--kmer-precluster** {never,large,always}
 
 Run kmer preclustering using unbinned window sequences as kmers.
